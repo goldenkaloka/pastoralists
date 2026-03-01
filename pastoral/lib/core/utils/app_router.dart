@@ -36,6 +36,7 @@ class AppRouter {
             '';
         if (role == 'vet') return '/vet-dashboard';
         if (role == 'driver') return '/driver-dashboard';
+        if (role == 'buyer') return '/market';
         return '/dashboard';
       }
       return null;
@@ -134,10 +135,29 @@ class AppShell extends StatefulWidget {
 }
 
 class _AppShellState extends State<AppShell> {
-  // Base tabs for pastoralists and buyers
+  // Base tabs for pastoralists
   static const _baseTabs = [
     _TabItem('/dashboard', Icons.dashboard_outlined, Icons.dashboard, 'Home'),
     _TabItem('/market', Icons.storefront_outlined, Icons.storefront, 'Market'),
+    _TabItem(
+      '/orders',
+      Icons.local_shipping_outlined,
+      Icons.local_shipping,
+      'Orders',
+    ),
+    _TabItem('/inbox', Icons.chat_bubble_outline, Icons.chat_bubble, 'Inbox'),
+    _TabItem(
+      '/vet',
+      Icons.medical_services_outlined,
+      Icons.medical_services,
+      'Vet',
+    ),
+    _TabItem('/profile', Icons.person_outline, Icons.person, 'Profile'),
+  ];
+
+  // Buyer-specific tabs (Market is their home, no livestock dashboard)
+  static const _buyerTabs = [
+    _TabItem('/market', Icons.storefront_outlined, Icons.storefront, 'Home'),
     _TabItem(
       '/orders',
       Icons.local_shipping_outlined,
@@ -199,6 +219,7 @@ class _AppShellState extends State<AppShell> {
         '';
     if (role == 'vet') return _vetTabs;
     if (role == 'driver') return _driverTabs;
+    if (role == 'buyer') return _buyerTabs;
     return _baseTabs;
   }
 
