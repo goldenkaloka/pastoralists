@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:pastoral/features/delivery/domain/entities/order_entity.dart';
 import 'package:pastoral/features/delivery/presentation/bloc/delivery_bloc.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 class OrderTrackingScreen extends StatefulWidget {
   const OrderTrackingScreen({super.key});
@@ -11,6 +14,12 @@ class OrderTrackingScreen extends StatefulWidget {
 }
 
 class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
+  String? _selectedOrderId;
+  LatLng? _driverLatLng;
+  LatLng? _deliveryLatLng;
+  StreamSubscription<List<Map<String, dynamic>>>? _realtimeSub;
+  final _mapController = MapController();
+
   @override
   void initState() {
     super.initState();
@@ -20,6 +29,40 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
         LoadUserOrders(userId: userId, role: 'buyer'),
       );
     }
+  }
+
+  void _subscribeToDriverLocation(String orderId, LatLng deliveryLatLng) {
+    // Cancel any existing subscription
+    _realtimeSub?.cancel();
+    setState(() {
+      _selectedOrderId = orderId;
+      _deliveryLatLng = deliveryLatLng;
+    });
+
+    // Subscribe to changes on this specific order row
+    _realtimeSub = Supabase.instance.client
+        .from('orders')
+        .stream(primaryKey: ['id'])
+        .eq('id', orderId)
+        .listen((data) {
+          if (data.isEmpty || !mounted) return;
+          final row = data.first;
+          final lat = (row['driver_lat'] as num?)?.toDouble();
+          final lng = (row['driver_lng'] as num?)?.toDouble();
+          if (lat != null && lng != null) {
+            final newPos = LatLng(lat, lng);
+            setState(() => _driverLatLng = newPos);
+            try {
+              _mapController.move(newPos, 15);
+            } catch (_) {}
+          }
+        });
+  }
+
+  @override
+  void dispose() {
+    _realtimeSub?.cancel();
+    super.dispose();
   }
 
   @override
@@ -46,7 +89,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                           ),
                         ),
                         Text(
-                          'Track your deliveries',
+                          'Track your deliveries in real-time',
                           style: TextStyle(color: Colors.grey, fontSize: 13),
                         ),
                       ],
@@ -68,48 +111,57 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
               ),
             ),
 
-            // Orders List
             Expanded(
               child: BlocBuilder<DeliveryBloc, DeliveryState>(
                 builder: (context, state) {
                   if (state is DeliveryLoading) {
                     return const Center(child: CircularProgressIndicator());
                   }
-                  if (state is DeliveryLoaded && state.orders.isNotEmpty) {
-                    return ListView.builder(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      itemCount: state.orders.length,
-                      itemBuilder: (ctx, i) => _buildOrderCard(state.orders[i]),
-                    );
+
+                  final orders = state is DeliveryLoaded
+                      ? state.orders
+                      : <OrderEntity>[];
+
+                  if (orders.isEmpty) {
+                    return _buildEmpty();
                   }
-                  // Empty
-                  return Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.local_shipping_outlined,
-                          size: 72,
-                          color: Colors.grey.shade300,
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          'No orders yet',
-                          style: TextStyle(
-                            color: Colors.grey.shade500,
-                            fontSize: 16,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Your orders will appear here',
-                          style: TextStyle(
-                            color: Colors.grey.shade400,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ],
+
+                  // Active orders are shown at the top
+                  final active = orders
+                      .where(
+                        (o) =>
+                            o.status != OrderStatus.delivered &&
+                            o.status != OrderStatus.cancelled,
+                      )
+                      .toList();
+                  final past = orders
+                      .where(
+                        (o) =>
+                            o.status == OrderStatus.delivered ||
+                            o.status == OrderStatus.cancelled,
+                      )
+                      .toList();
+
+                  return ListView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 4,
                     ),
+                    children: [
+                      if (active.isNotEmpty) ...[
+                        const _SectionHeader(title: 'Active Deliveries'),
+                        ...active.map((o) => _buildOrderCard(o, active: true)),
+                      ],
+
+                      // Live map panel — shown when a driver's position is available
+                      if (_selectedOrderId != null && _driverLatLng != null)
+                        _buildLiveMapCard(),
+
+                      if (past.isNotEmpty) ...[
+                        const _SectionHeader(title: 'Past Orders'),
+                        ...past.map((o) => _buildOrderCard(o, active: false)),
+                      ],
+                    ],
                   );
                 },
               ),
@@ -120,237 +172,220 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     );
   }
 
-  Widget _buildOrderCard(OrderEntity order) {
-    final steps = ['pending', 'accepted', 'pickedUp', 'inTransit', 'delivered'];
-    final statusIdx = steps.indexOf(order.status.name);
+  Widget _buildOrderCard(OrderEntity order, {required bool active}) {
+    final isSelected = order.id == _selectedOrderId;
     final statusColor = _statusColor(order.status);
 
+    return GestureDetector(
+      onTap: active && order.driverId != null
+          ? () => _subscribeToDriverLocation(
+              order.id,
+              LatLng(order.deliveryLatitude, order.deliveryLongitude),
+            )
+          : null,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: isSelected
+              ? Border.all(color: const Color(0xFF2E7D32), width: 2)
+              : null,
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withAlpha(6),
+              blurRadius: 6,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: statusColor.withAlpha(25),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(_statusIcon(order.status), color: statusColor),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Order #${order.id.substring(0, 8)}',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                    ),
+                  ),
+                  if (order.deliveryAddress != null)
+                    Text(
+                      order.deliveryAddress!,
+                      style: const TextStyle(fontSize: 11, color: Colors.grey),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: statusColor.withAlpha(25),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          _statusLabel(order.status),
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: statusColor,
+                          ),
+                        ),
+                      ),
+                      if (active && order.driverId != null) ...[
+                        const SizedBox(width: 6),
+                        const Icon(
+                          Icons.location_on,
+                          size: 12,
+                          color: Color(0xFF2E7D32),
+                        ),
+                        Text(
+                          isSelected ? 'Tracking live ↓' : 'Tap to track',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            color: Color(0xFF2E7D32),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            Text(
+              'KES ${order.deliveryFee.toStringAsFixed(0)}',
+              style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 13,
+                color: Color(0xFF2E7D32),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The live map card shown below the selected active order.
+  Widget _buildLiveMapCard() {
+    final driver = _driverLatLng!;
+    final delivery = _deliveryLatLng;
+    final center = delivery ?? driver;
+
     return Container(
+      height: 260,
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withAlpha(13),
+            color: Colors.black.withAlpha(12),
             blurRadius: 10,
             offset: const Offset(0, 4),
           ),
         ],
       ),
-      child: Column(
-        children: [
-          // Header Row
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: [statusColor.withAlpha(25), Colors.white],
-              ),
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(20),
-              ),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.local_shipping_outlined, color: statusColor),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Order #${order.id.split('-')[0]}',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: statusColor.withAlpha(38),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text(
-                    _formatStatus(order.status.name),
-                    style: TextStyle(
-                      color: statusColor,
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          // Progress Steps
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Row(
-              children: List.generate(steps.length, (i) {
-                final done = i <= statusIdx;
-                return Expanded(
-                  child: Row(
-                    children: [
-                      Column(
-                        children: [
-                          Container(
-                            width: 24,
-                            height: 24,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: done
-                                  ? const Color(0xFF2E7D32)
-                                  : Colors.grey.shade200,
-                            ),
-                            child: done
-                                ? const Icon(
-                                    Icons.check,
-                                    size: 14,
-                                    color: Colors.white,
-                                  )
-                                : Center(
-                                    child: Text(
-                                      '${i + 1}',
-                                      style: const TextStyle(
-                                        fontSize: 10,
-                                        color: Colors.grey,
-                                      ),
-                                    ),
-                                  ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            _formatStatus(steps[i]),
-                            style: const TextStyle(
-                              fontSize: 8,
-                              color: Colors.grey,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                      ),
-                      if (i < steps.length - 1)
-                        Expanded(
-                          child: Container(
-                            height: 2,
-                            color: done && i < statusIdx
-                                ? const Color(0xFF2E7D32)
-                                : Colors.grey.shade200,
-                            margin: const EdgeInsets.only(bottom: 16),
-                          ),
-                        ),
-                    ],
-                  ),
-                );
-              }),
-            ),
-          ),
-
-          // Address
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.location_on_outlined,
-                  size: 16,
-                  color: Colors.grey,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    order.deliveryAddress ?? 'Delivery address not specified',
-                    style: const TextStyle(color: Colors.grey, fontSize: 12),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          // Action buttons
-          if (order.status != OrderStatus.delivered &&
-              order.status != OrderStatus.cancelled)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: () => _showTrackMap(order),
-                  icon: const Icon(Icons.map_outlined, size: 18),
-                  label: const Text('Track on Map'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFF2E7D32),
-                    side: const BorderSide(color: Color(0xFF2E7D32)),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  void _showTrackMap(OrderEntity order) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => SizedBox(
-        height: MediaQuery.of(context).size.height * 0.6,
-        child: Column(
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: Stack(
           children: [
-            const SizedBox(height: 12),
-            Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.grey.shade300,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 16),
-            const Text(
-              'Live Tracking',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-            ),
-            Expanded(
-              child: Container(
-                margin: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFE8F5E9),
-                  borderRadius: BorderRadius.circular(16),
+            FlutterMap(
+              mapController: _mapController,
+              options: MapOptions(initialCenter: center, initialZoom: 14),
+              children: [
+                TileLayer(
+                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  userAgentPackageName: 'com.pastoral.app',
                 ),
-                child: const Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.map_outlined,
-                        size: 64,
-                        color: Color(0xFF2E7D32),
-                      ),
-                      SizedBox(height: 16),
-                      Text(
-                        'Map integration coming soon',
-                        style: TextStyle(
-                          color: Color(0xFF2E7D32),
-                          fontWeight: FontWeight.w600,
+                MarkerLayer(
+                  markers: [
+                    // Driver marker
+                    Marker(
+                      point: driver,
+                      width: 40,
+                      height: 40,
+                      child: Container(
+                        decoration: const BoxDecoration(
+                          color: Color(0xFF1565C0),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.local_shipping,
+                          color: Colors.white,
+                          size: 22,
                         ),
                       ),
-                      Text(
-                        'Google Maps / flutter_map will be added here',
-                        style: TextStyle(color: Colors.grey, fontSize: 12),
+                    ),
+                    // Delivery marker
+                    if (delivery != null &&
+                        (delivery.latitude != 0 || delivery.longitude != 0))
+                      Marker(
+                        point: delivery,
+                        width: 40,
+                        height: 40,
+                        child: Container(
+                          decoration: const BoxDecoration(
+                            color: Color(0xFF2E7D32),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.home,
+                            color: Colors.white,
+                            size: 22,
+                          ),
+                        ),
                       ),
-                    ],
-                  ),
+                  ],
+                ),
+              ],
+            ),
+            // Live badge
+            Positioned(
+              top: 10,
+              left: 10,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.red,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.circle, color: Colors.white, size: 8),
+                    SizedBox(width: 4),
+                    Text(
+                      'LIVE',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -360,16 +395,36 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     );
   }
 
-  Color _statusColor(OrderStatus status) {
-    switch (status) {
+  Widget _buildEmpty() {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Icon(Icons.inbox_outlined, size: 64, color: Colors.grey),
+          const SizedBox(height: 12),
+          const Text(
+            'No orders yet',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Visit the Market to place your first order',
+            style: TextStyle(color: Colors.grey),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Color _statusColor(OrderStatus s) {
+    switch (s) {
       case OrderStatus.pending:
         return Colors.orange;
       case OrderStatus.accepted:
-        return Colors.blue;
+        return const Color(0xFF1565C0);
       case OrderStatus.pickedUp:
-        return Colors.purple;
       case OrderStatus.inTransit:
-        return Colors.indigo;
+        return const Color(0xFF7B1FA2);
       case OrderStatus.delivered:
         return const Color(0xFF2E7D32);
       case OrderStatus.cancelled:
@@ -377,9 +432,53 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     }
   }
 
-  String _formatStatus(String s) {
-    if (s == 'pickedUp') return 'PICKED UP';
-    if (s == 'inTransit') return 'IN TRANSIT';
-    return s.toUpperCase();
+  IconData _statusIcon(OrderStatus s) {
+    switch (s) {
+      case OrderStatus.pending:
+        return Icons.hourglass_empty;
+      case OrderStatus.accepted:
+        return Icons.check_circle_outline;
+      case OrderStatus.pickedUp:
+        return Icons.inventory_2_outlined;
+      case OrderStatus.inTransit:
+        return Icons.local_shipping;
+      case OrderStatus.delivered:
+        return Icons.done_all;
+      case OrderStatus.cancelled:
+        return Icons.cancel_outlined;
+    }
+  }
+
+  String _statusLabel(OrderStatus s) {
+    switch (s) {
+      case OrderStatus.pending:
+        return 'Pending';
+      case OrderStatus.accepted:
+        return 'Accepted';
+      case OrderStatus.pickedUp:
+        return 'Picked Up';
+      case OrderStatus.inTransit:
+        return 'In Transit';
+      case OrderStatus.delivered:
+        return 'Delivered';
+      case OrderStatus.cancelled:
+        return 'Cancelled';
+    }
+  }
+}
+
+class _SectionHeader extends StatelessWidget {
+  final String title;
+  const _SectionHeader({required this.title});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 12, bottom: 8),
+      child: Text(
+        title,
+        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+      ),
+    );
   }
 }

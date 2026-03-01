@@ -5,7 +5,9 @@ import 'package:pastoral/features/market/domain/entities/product_entity.dart';
 import 'package:pastoral/features/market/presentation/bloc/market_bloc.dart';
 import 'package:pastoral/features/delivery/domain/entities/order_entity.dart';
 import 'package:pastoral/features/delivery/presentation/bloc/delivery_bloc.dart';
+import 'package:pastoral/core/services/location_service.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:geolocator/geolocator.dart';
 
 class MarketFeedScreen extends StatefulWidget {
   const MarketFeedScreen({super.key});
@@ -17,6 +19,7 @@ class _MarketFeedScreenState extends State<MarketFeedScreen> {
   String _selectedCategory = 'all';
   final _searchCtrl = TextEditingController();
   List<ProductEntity> _products = [];
+  Position? _currentPosition;
 
   static const _categories = [
     'all',
@@ -31,9 +34,22 @@ class _MarketFeedScreenState extends State<MarketFeedScreen> {
   @override
   void initState() {
     super.initState();
-    context.read<MarketBloc>().add(
-      const LoadNearbyProducts(latitude: 0, longitude: 0, radiusKm: 200),
-    );
+    _initLocationAndLoad();
+  }
+
+  Future<void> _initLocationAndLoad() async {
+    // Try to get real GPS position; fall back to 0,0 (loads all) on failure
+    final pos = await LocationService.instance.getCurrentPosition();
+    if (mounted) {
+      setState(() => _currentPosition = pos);
+      context.read<MarketBloc>().add(
+        LoadNearbyProducts(
+          latitude: pos?.latitude ?? 0,
+          longitude: pos?.longitude ?? 0,
+          radiusKm: 200,
+        ),
+      );
+    }
   }
 
   @override
@@ -157,9 +173,9 @@ class _MarketFeedScreenState extends State<MarketFeedScreen> {
                       context,
                     ).showSnackBar(SnackBar(content: Text(state.message)));
                     context.read<MarketBloc>().add(
-                      const LoadNearbyProducts(
-                        latitude: 0,
-                        longitude: 0,
+                      LoadNearbyProducts(
+                        latitude: _currentPosition?.latitude ?? 0,
+                        longitude: _currentPosition?.longitude ?? 0,
                         radiusKm: 200,
                       ),
                     );
@@ -408,9 +424,12 @@ class _MarketFeedScreenState extends State<MarketFeedScreen> {
                       status: OrderStatus.pending,
                       pickupLatitude: product.latitude ?? 0.0,
                       pickupLongitude: product.longitude ?? 0.0,
-                      deliveryLatitude: 0.0, // Mock destination
-                      deliveryLongitude: 0.0, // Mock destination
-                      deliveryAddress: 'User Location (Mocked)',
+                      deliveryLatitude: _currentPosition?.latitude ?? 0.0,
+                      deliveryLongitude: _currentPosition?.longitude ?? 0.0,
+                      deliveryAddress: _currentPosition != null
+                          ? 'My Location (${_currentPosition!.latitude.toStringAsFixed(4)}, '
+                                '${_currentPosition!.longitude.toStringAsFixed(4)})'
+                          : 'Location unavailable',
                       createdAt: DateTime.now(),
                       deliveryFee: 150,
                     );

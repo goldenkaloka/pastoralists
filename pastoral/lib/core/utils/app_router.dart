@@ -11,6 +11,8 @@ import 'package:pastoral/features/market/presentation/screens/market_feed_screen
 import 'package:pastoral/features/delivery/presentation/screens/order_tracking_screen.dart';
 import 'package:pastoral/features/messaging/presentation/screens/messaging_screens.dart';
 import 'package:pastoral/features/vets/presentation/screens/vet_consultation_screen.dart';
+import 'package:pastoral/features/vets/presentation/screens/vet_dashboard_screen.dart';
+import 'package:pastoral/features/delivery/presentation/screens/driver_dashboard_screen.dart';
 import 'package:pastoral/features/profile/presentation/screens/profile_screen.dart';
 import 'package:pastoral/features/profile/presentation/screens/edit_profile_screen.dart';
 import 'package:pastoral/features/profile/presentation/screens/notification_preferences_screen.dart';
@@ -27,7 +29,15 @@ class AppRouter {
           state.matchedLocation == '/register' ||
           state.matchedLocation == '/onboarding';
       if (!isLoggedIn && !isOnAuthRoute) return '/onboarding';
-      if (isLoggedIn && isOnAuthRoute) return '/shell';
+      if (isLoggedIn && isOnAuthRoute) {
+        final role =
+            Supabase.instance.client.auth.currentUser?.userMetadata?['role']
+                as String? ??
+            '';
+        if (role == 'vet') return '/vet-dashboard';
+        if (role == 'driver') return '/driver-dashboard';
+        return '/dashboard';
+      }
       return null;
     },
     routes: [
@@ -67,6 +77,14 @@ class AppRouter {
           GoRoute(
             path: '/profile',
             builder: (context, state) => const ProfileScreen(),
+          ),
+          GoRoute(
+            path: '/vet-dashboard',
+            builder: (context, state) => const VetDashboardScreen(),
+          ),
+          GoRoute(
+            path: '/driver-dashboard',
+            builder: (context, state) => const DriverDashboardScreen(),
           ),
         ],
       ),
@@ -116,7 +134,8 @@ class AppShell extends StatefulWidget {
 }
 
 class _AppShellState extends State<AppShell> {
-  static const _tabs = [
+  // Base tabs for pastoralists and buyers
+  static const _baseTabs = [
     _TabItem('/dashboard', Icons.dashboard_outlined, Icons.dashboard, 'Home'),
     _TabItem('/market', Icons.storefront_outlined, Icons.storefront, 'Market'),
     _TabItem(
@@ -135,14 +154,64 @@ class _AppShellState extends State<AppShell> {
     _TabItem('/profile', Icons.person_outline, Icons.person, 'Profile'),
   ];
 
+  // Vet-specific tabs — vet dashboard IS their home
+  static const _vetTabs = [
+    _TabItem(
+      '/vet-dashboard',
+      Icons.dashboard_outlined,
+      Icons.dashboard,
+      'Home',
+    ),
+    _TabItem('/market', Icons.storefront_outlined, Icons.storefront, 'Market'),
+    _TabItem('/inbox', Icons.chat_bubble_outline, Icons.chat_bubble, 'Inbox'),
+    _TabItem(
+      '/vet',
+      Icons.calendar_month_outlined,
+      Icons.calendar_month,
+      'Appointments',
+    ),
+    _TabItem('/profile', Icons.person_outline, Icons.person, 'Profile'),
+  ];
+
+  // Driver-specific tabs — driver dashboard IS their home
+  static const _driverTabs = [
+    _TabItem(
+      '/driver-dashboard',
+      Icons.dashboard_outlined,
+      Icons.dashboard,
+      'Home',
+    ),
+    _TabItem(
+      '/orders',
+      Icons.local_shipping_outlined,
+      Icons.local_shipping,
+      'Orders',
+    ),
+    _TabItem('/market', Icons.storefront_outlined, Icons.storefront, 'Market'),
+    _TabItem('/inbox', Icons.chat_bubble_outline, Icons.chat_bubble, 'Inbox'),
+    _TabItem('/profile', Icons.person_outline, Icons.person, 'Profile'),
+  ];
+
+  List<_TabItem> get _tabs {
+    final role =
+        Supabase.instance.client.auth.currentUser?.userMetadata?['role']
+            as String? ??
+        '';
+    if (role == 'vet') return _vetTabs;
+    if (role == 'driver') return _driverTabs;
+    return _baseTabs;
+  }
+
   int get _selectedIndex {
     final loc = GoRouterState.of(context).matchedLocation;
-    final idx = _tabs.indexWhere((t) => t.path == loc);
+    final tabs = _tabs;
+    final idx = tabs.indexWhere((t) => t.path == loc);
     return idx < 0 ? 0 : idx;
   }
 
   @override
   Widget build(BuildContext context) {
+    final tabs = _tabs;
     return Scaffold(
       body: widget.child,
       bottomNavigationBar: Container(
@@ -168,8 +237,8 @@ class _AppShellState extends State<AppShell> {
             currentIndex: _selectedIndex,
             selectedFontSize: 11,
             unselectedFontSize: 11,
-            onTap: (i) => context.go(_tabs[i].path),
-            items: _tabs
+            onTap: (i) => context.go(tabs[i].path),
+            items: tabs
                 .map(
                   (t) => BottomNavigationBarItem(
                     icon: Icon(t.icon),
